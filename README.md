@@ -1,64 +1,126 @@
 # SmartyTap Ruby on Rails 8 ActionMailer & Lifecycle Events Demo
 
-Production Ruby on Rails 8 starter configuring `ActionMailer` with SmartyTap SMTP submission (`smtp.chargezen.com:587` STARTTLS + `ShopApiKey` password), an `ActiveJob` client for `POST https://api.chargezen.com/api/v1/external/events`, and a Standard Webhooks (`whsec_*`) receiver controller. SmartyTap starts at **US$20/mo** (25,000 emails, 250 SMS, 2,500 contacts; zero per-seat fees).
+Three files you copy into a Rails 8 app:
+
+- `config/initializers/smartytap_actionmailer.rb` sends ActionMailer mail through SmartyTap over SMTP, on your own branded host `smtp.<your-sending-domain>`.
+- `app/jobs/smarty_tap_track_event_job.rb` is an ActiveJob that sends product events to `POST https://api.chargezen.com/v1/events`, which can start SmartyTap flows on a "Custom event" trigger.
+- `app/controllers/smarty_tap_webhooks_controller.rb` receives SmartyTap email event webhooks and verifies their Standard Webhooks (`whsec_*`) signature.
+
+SmartyTap Starter is **US$20/mo** with 25,000 emails a month and unlimited contacts.
 
 ## Environment Variables (`.env.example`)
 
-| Variable | Required | `ShopApiKey` Scope | Description |
-|---|---|---|---|
-| `SMARTYTAP_API_KEY` | Yes | `email:send`, `events:write` | Workspace `ShopApiKey` (`esk_*`) used as both SMTP password and Bearer token. |
-| `SMARTYTAP_SMTP_HOST` | No | — | Defaults to `smtp.chargezen.com`. |
-| `SMARTYTAP_SMTP_PORT` | No | — | Defaults to `587` (STARTTLS); `465` (SSL) is also supported. |
-| `SMARTYTAP_SMTP_USER` | No | — | Literal username `apikey`. |
-| `SMARTYTAP_FROM_EMAIL` | Yes | — | Verified sending domain address. |
-| `SMARTYTAP_APP_HOST` | Yes | — | Public host for mailer links (`app.yourdomain.com`). |
-| `SMARTYTAP_WEBHOOK_SECRET` | Yes (webhooks) | — | Standard Webhooks signing secret (`whsec_<base64>`). |
+Create an API key in Chargezen **Settings > API keys**. Its key ID and secret are shown once, when you create it.
 
-## 60-Second Quickstart
+| Variable | Required | Key permission | Description |
+|---|---|---|---|
+| `SMARTYTAP_KEY_ID` | Yes (Events API) | — | The API key's key ID (`ekid_*`), sent as the `X-Chargezen-Key-Id` header. SMTP doesn't use it. |
+| `SMARTYTAP_API_KEY` | Yes | `email:send` (SMTP), `events:write` (Events API) | The API key's secret (`esk_*`): the SMTP password, and the `Authorization: Bearer` token. |
+| `SMARTYTAP_API_BASE_URL` | No | — | Defaults to `https://api.chargezen.com/v1`. |
+| `SMARTYTAP_SMTP_HOST` | Yes (SMTP) | — | Your `smtp.<your-sending-domain>`, copied from Settings > API keys > "Use this key over SMTP". The initializer does nothing while this is unset. |
+| `SMARTYTAP_SMTP_PORT` | No | — | Defaults to `465` (TLS from the first byte). Use `587` or `2525` (STARTTLS) only if that screen lists them. |
+| `SMARTYTAP_FROM_EMAIL` | Yes (SMTP) | — | An address on a verified sending domain the key may send from. |
+| `SMARTYTAP_APP_HOST` | Yes (SMTP) | — | Public host for links in your emails (`app.yourdomain.com`). |
+| `SMARTYTAP_WEBHOOK_SECRET` | Yes (webhooks) | — | Signing secret from Settings > API keys > Webhooks (`whsec_<base64>`). |
+
+The SMTP username is always the word `apikey`, so it isn't a variable.
+
+**Plain Rails does not read `.env`.** Either add `gem "dotenv-rails", groups: [:development, :test]` to your Gemfile (it loads `.env` before initializers run), or set the variables in your host's environment (Render, Fly.io, Heroku, Kamal secrets). Never commit `.env`.
+
+## Before you start: your SMTP host
+
+There is no shared SMTP hostname. Each workspace sends from its own branded host:
+
+1. In **Settings > Domains**, add your sending domain and let its records pass their checks, including the `smtp` record.
+2. In **Settings > API keys**, open **Use this key over SMTP**. Copy the host (`smtp.<your-sending-domain>`) and port from there.
+3. Sign in with username `apikey` and your key's secret as the password. SmartyTap accepts AUTH PLAIN or AUTH LOGIN, and only after TLS is on.
+
+## Quickstart
 
 ```bash
 git clone https://github.com/Chargezen/smartytap-rails-actionmailer-demo.git
 cd smartytap-rails-actionmailer-demo
-cp .env.example .env
-# Copy config/initializers/smartytap_actionmailer.rb, app/jobs/smartytap_track_event_job.rb,
-# and app/controllers/smartytap_webhooks_controller.rb into your Rails 8 app.
+cp .env.example .env   # fill it in, then copy .env into your app (it needs dotenv-rails, see above)
+
+# Copy the three files into the same paths in your Rails 8 app:
+#   config/initializers/smartytap_actionmailer.rb
+#   app/jobs/smarty_tap_track_event_job.rb
+#   app/controllers/smarty_tap_webhooks_controller.rb
 ```
 
-Wire the webhook route in `config/routes.rb`:
+Set the sender in `app/mailers/application_mailer.rb`:
 
 ```ruby
-post "/webhooks/smartytap", to: "smartytap_webhooks#create"
+default from: ENV.fetch("SMARTYTAP_FROM_EMAIL")
 ```
 
-Smoke-test SMTP TLS handshake and Events API directly:
+Add the webhook route in `config/routes.rb`, then add `https://your-app/webhooks/smartytap` in Settings > API keys > Webhooks:
+
+```ruby
+post "/webhooks/smartytap", to: "smarty_tap_webhooks#create"
+```
+
+Send an event from your app:
+
+```ruby
+SmartyTapTrackEventJob.perform_later(
+  event_name: "Trial started",
+  idempotency_key: "trial-started-#{user.id}",
+  user_id: user.id.to_s,
+  email: user.email,
+  properties: { plan: "pro" }
+)
+```
+
+### Smoke tests
+
+Check the TLS handshake against your own host (use the host and port from Settings > API keys):
 
 ```bash
-openssl s_client -starttls smtp -connect smtp.chargezen.com:587 -brief </dev/null
+# Port 465: TLS from the first byte
+openssl s_client -connect smtp.yourdomain.com:465 -brief </dev/null
+# Port 587 or 2525, only if listed: STARTTLS
+openssl s_client -starttls smtp -connect smtp.yourdomain.com:587 -brief </dev/null
+```
 
-curl -X POST https://api.chargezen.com/api/v1/external/events \
+Send a test event (answers `202` with `{"created_count":1,"duplicate_count":0}`):
+
+```bash
+curl -X POST https://api.chargezen.com/v1/events \
+  -H "X-Chargezen-Key-Id: $SMARTYTAP_KEY_ID" \
   -H "Authorization: Bearer $SMARTYTAP_API_KEY" \
   -H "Idempotency-Key: rails-smoke-1" \
   -H "Content-Type: application/json" \
   -d '{"events":[{"name":"Trial started","user_id":"usr_42","email":"ada@example.com"}]}'
 ```
 
-## Canonical Docs, Markdown Mirrors & Agent Skills
+## Webhooks
 
-- Rails guide: https://chargezen.com/docs/smartytap/guides/rails ([Markdown mirror](https://chargezen.com/docs/smartytap/guides/rails.md))
-- Postmark migration diff: https://chargezen.com/docs/smartytap/migrations/postmark ([Markdown mirror](https://chargezen.com/docs/smartytap/migrations/postmark.md))
-- Compact AI developer reference: https://chargezen.com/llms-smartytap-dev.md
-- Hosted MCP: `claude mcp add --transport http smartytap https://mcp.chargezen.com/mcp/smartytap`
-- Open Agent Skills: `npx skills add Chargezen/skills`
+Each webhook body is `{ "id", "type", "timestamp", "data" }`. Email events carry `data.email` with `id`, `message_id`, `idempotency_key`, `from` and `to` (the recipient the event is about); `email.bounced` adds `data.bounce` with `type` (`hard`, `soft` or null) and `reason`. Email topics: `email.delivered`, `email.delayed`, `email.bounced`, `email.complained`, `email.failed`, `email.rejected`, `email.opened`, `email.clicked`, `email.unsubscribed`, `email.replied`.
+
+`webhook-id` stays the same on every retry, so skip ids you have already handled. Answer 2xx within 10 seconds; failed deliveries are retried. The controller answers `401` for a bad signature and `400` for a body that isn't JSON.
+
+## Docs
+
+- Rails guide: https://chargezen.com/docs/smartytap/guides/rails
+- Postmark migration: https://chargezen.com/docs/smartytap/migrations/postmark
+- Compact developer reference for AI agents: https://chargezen.com/llms-smartytap-dev.md
 
 ## Troubleshooting & Deliverability
 
-- **Port 25 blocked on Railway / Render / Fly.io / Heroku:** Never use port 25; use `smtp.chargezen.com:587` (`enable_starttls_auto: true`) or call `POST https://api.chargezen.com/api/v1/external/email/messages` over HTTPS port 443.
-- **SPF / DKIM / DMARC:** Enable 1-click Cloudflare DNS authentication in SmartyTap so ActionMailer messages pass DMARC alignment.
-- **Error codes:** `401` = invalid/missing `email:send` or `events:write` scope; `409 PERSON_CONFLICT` = duplicate contact identifier (do not retry); `422` = unverified sender domain.
+- **Can't connect to SMTP:** check the host is your own `smtp.<your-sending-domain>` from Settings > API keys, and that its `smtp` record passes on Settings > Domains. Port 465 needs TLS from the first byte (`tls: true`, which the initializer sets for 465); 587 and 2525 need STARTTLS.
+- **Port 25 blocked on Railway / Render / Fly.io / Heroku:** SmartyTap never uses port 25 for submission. Use 465, or send over HTTPS with `POST https://api.chargezen.com/v1/email/messages`.
+- **SMTP `538` "Start TLS before signing in":** your client tried to sign in before TLS. Use port 465, or STARTTLS on 587/2525.
+- **SPF / DKIM / DMARC:** add your sending domain in Settings > Domains and publish the records it lists so your mail passes DMARC alignment.
+- **HTTP status codes:**
+  - `401`: the key ID or secret is missing or wrong (or the key was revoked or expired). Send both headers.
+  - `403`: the key lacks the permission (`email:send` or `events:write`). Add it in Settings > API keys.
+  - `422`: the request was refused. The email API answers `{"error":"message"}` (for example, a From address that isn't on a verified domain the key may use); the Events API answers `{"error":{"code","message","failure"}}`.
+  - `409 PERSON_CONFLICT` comes only from `POST /v1/people`, when the email or phone belongs to another person. Don't retry it.
 
 ## Honest Scope Note
 
-If you only need a pure transactional-only SMTP relay for ActionMailer and never want event-triggered lifecycle flows, SMS, or a shared reply inbox, **Postmark** is an excellent specialist relay. SmartyTap wins when you want ActionMailer SMTP plus custom-event onboarding flows, SMS, and an AI shared inbox in one system.
+If you only need a transactional-only SMTP relay for ActionMailer and never want event-triggered lifecycle flows, SMS, or a shared reply inbox, **Postmark** is an excellent specialist relay. SmartyTap fits when you want ActionMailer SMTP plus custom-event onboarding flows, SMS, and a shared inbox in one system.
 
 ## License
 

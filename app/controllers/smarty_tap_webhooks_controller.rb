@@ -1,10 +1,16 @@
 # frozen_string_literal: true
 
 require "base64"
+require "json"
 require "openssl"
 
-# Verifies Standard Webhooks signatures emitted by Chargezen WebhookEndpoint:
-# headers: webhook-id, webhook-timestamp, webhook-signature ("v1,<base64>")
+# Receives SmartyTap email event webhooks (Settings > API keys > Webhooks) and verifies their
+# Standard Webhooks signature: headers webhook-id, webhook-timestamp and webhook-signature ("v1,<base64>").
+#
+# Route: post "/webhooks/smartytap", to: "smarty_tap_webhooks#create"
+#
+# Body: { "id", "type", "timestamp", "data" }. For email events, data.email holds
+# { id, message_id, idempotency_key, from, to }, and email.bounced adds data.bounce { type, reason }.
 class SmartyTapWebhooksController < ActionController::API
   TOLERANCE_SECONDS = 300
 
@@ -14,12 +20,23 @@ class SmartyTapWebhooksController < ActionController::API
       return render json: { error: "Invalid SmartyTap webhook signature" }, status: :unauthorized
     end
 
-    event_id = request.headers["webhook-id"].to_s
     payload = JSON.parse(raw_body)
+    return render json: { error: "Expected a JSON object" }, status: :bad_request unless payload.is_a?(Hash)
 
-    # Deduplicate on event_id (webhooks are delivered at-least-once).
-    Rails.logger.info("[SmartyTapWebhook] received id=#{event_id} type=#{payload['type']}")
-    render json: { received: true, webhook_id: event_id, type: payload["type"] }, status: :ok
+    # webhook-id is the same on every retry: skip an id you have already handled.
+    event_id = request.headers["webhook-id"].to_s
+    email = payload.dig("data", "email") || {}
+    bounce = payload.dig("data", "bounce") || {}
+
+    Rails.logger.info(
+      "[SmartyTapWebhook] id=#{event_id} type=#{payload['type']} to=#{email['to']} " \
+      "bounce_type=#{bounce['type']}"
+    )
+
+    # Answer 2xx quickly (within 10 seconds); do slow work in a job.
+    head :ok
+  rescue JSON::ParserError
+    render json: { error: "Body is not valid JSON" }, status: :bad_request
   end
 
   private
