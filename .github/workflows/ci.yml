@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  syntax-and-zeitwerk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+      - name: Check Ruby syntax on all files
+        run: |
+          for f in $(find app config -name '*.rb'); do
+            ruby -c "$f"
+          done
+      - name: Verify Zeitwerk file-to-constant naming
+        run: |
+          ruby -e '
+            checks = {
+              "app/controllers/smarty_tap_webhooks_controller.rb" => /class SmartyTapWebhooksController/,
+              "app/jobs/smarty_tap_track_event_job.rb" => /class SmartyTapTrackEventJob/
+            }
+            checks.each do |path, pat|
+              src = File.read(path)
+              abort("Zeitwerk mismatch in #{path}") unless src.match?(pat)
+            end
+            puts "Zeitwerk naming OK"
+          '
