@@ -105,6 +105,8 @@ Each webhook body is `{ "id", "type", "timestamp", "data" }`. Email events carry
 - Rails guide: https://chargezen.com/docs/smartytap/guides/rails
 - Postmark migration: https://chargezen.com/docs/smartytap/migrations/postmark
 - Compact developer reference for AI agents: https://chargezen.com/llms-smartytap-dev.md
+- Hosted SmartyTap MCP server for Claude Code: `claude mcp add --transport http smartytap https://mcp.chargezen.com/mcp/smartytap`
+- Agent skills: `npx skills add Chargezen/skills` (index at https://chargezen.com/.well-known/agent-skills/index.json)
 
 ## Troubleshooting & Deliverability
 
